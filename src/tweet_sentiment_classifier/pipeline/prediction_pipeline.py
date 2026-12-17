@@ -14,17 +14,18 @@ from tweet_sentiment_classifier import logger
 from sklearn.base import BaseEstimator
 
 from tweet_sentiment_classifier.config.env_config import get_settings
+from tweet_sentiment_classifier.app.core.llm.providers import build_providers
 from tweet_sentiment_classifier.pipeline.explain import LinearExplainer
 from tweet_sentiment_classifier.utils.llm_safety import build_sentiment_prompt, parse_sentiment_json
 
-# Environment variable for HF Gemma token
+# Environment variable for Hugging Face chat inference token
 settings = get_settings()
 import os
 HF_API_TOKEN = settings.HF_API_TOKEN or settings.HF_TOKEN or os.environ.get("HF_TOKEN", "")
 
 INFERENCE_MODES = ("local", "llm", "hybrid")
-HF_LLM_ID = "google/gemma-4-31b-it"
-GROQ_LLM_ID = "qwen/qwen3.8-27b"
+HF_LLM_ID = "Qwen/Qwen2.5-72B-Instruct"
+GROQ_LLM_ID = "openai/gpt-oss-120b"
 SENTIMENT_MAP = {-1: "negative", 0: "neutral", 1: "positive"}
 
 def transformer_num_labels(model_dir: Path) -> int | None:
@@ -152,14 +153,15 @@ class PredictionPipeline:
         """
         prompt = build_sentiment_prompt(text)
 
-        candidates = []  # (source, callable returning text); Groq first, Hugging Face is the fallback
-        if settings.GROQ_API_KEY:
-            def _groq():
-                from langchain_groq import ChatGroq
-                from langchain_core.messages import HumanMessage
-                llm = ChatGroq(model_name=GROQ_LLM_ID, api_key=settings.GROQ_API_KEY, temperature=0.1)
-                return llm.invoke([HumanMessage(content=prompt)]).content
-            candidates.append((f"llm:groq/{GROQ_LLM_ID}", _groq))
+        candidates = []  # Primary + fallback Groq/configured providers first; Hugging Face is the optional fallback.
+        for provider in build_providers(settings):
+            def _provider_call(p=provider):
+                return p.complete(
+                    "Classify sentiment, sarcasm, and dominant emotion from the supplied text.",
+                    prompt,
+                    max_tokens=250,
+                ).text
+            candidates.append((f"llm:{provider.name}/{provider.model}", _provider_call))
         if self.hf_client:
             # chat API: the inference providers serve this model as "conversational" only, not text-generation
             candidates.append((f"llm:hf/{HF_LLM_ID}", lambda: self.hf_client.chat_completion(
@@ -175,8 +177,15 @@ class PredictionPipeline:
             if parsed is None:
                 logger.warning(f"{source} returned an invalid classification: {str(response_text)[:120]!r}")
                 continue
-            label, explanation = parsed
-            return {"label": label, "explanation": explanation, "source": source}
+            label, explanation, sarcastic, sarcasm_confidence, emotion = parsed
+            return {
+                "label": label,
+                "explanation": explanation,
+                "sarcastic": sarcastic,
+                "sarcasm_confidence": round(sarcasm_confidence, 4),
+                "emotion": emotion,
+                "source": source,
+            }
         return None
 
     def _sync_predict_local_tiers(self, cleaned_text: str) -> dict:
@@ -202,15 +211,17 @@ class PredictionPipeline:
         cleaned_text = self._clean_text(text)
         warnings: list[str] = []
 
-        # 1. Local models (always computed: they are votes, and the fallback if the LLM fails)
-        loop = asyncio.get_running_loop()
-        try:
-            local = await asyncio.wait_for(
-                loop.run_in_executor(None, self._sync_predict_local_tiers, cleaned_text), timeout=5.0
-            )
-        except Exception as e:
-            logger.error(f"Local tiers failed or timed out: {e}")
-            local = {"fast": None, "distilbert": None, "errors": {"all": str(e)}}
+        # Strict LLM mode performs no local model inference; local/hybrid modes retain their existing votes.
+        local = {"fast": None, "distilbert": None, "errors": {}}
+        if mode != "llm":
+            loop = asyncio.get_running_loop()
+            try:
+                local = await asyncio.wait_for(
+                    loop.run_in_executor(None, self._sync_predict_local_tiers, cleaned_text), timeout=5.0
+                )
+            except Exception as e:
+                logger.error(f"Local tiers failed or timed out: {e}")
+                local = {"fast": None, "distilbert": None, "errors": {"all": str(e)}}
         for tier in local["errors"]:
             warnings.append(f"local_{tier}_failed")
 
@@ -239,14 +250,42 @@ class PredictionPipeline:
             else:
                 votes[llm_res["source"]] = {"label": SENTIMENT_MAP[llm_res["label"]], "confidence": None}
 
+        # If LLM mode failed across all providers, fall back to local tiers (LinearSVC / transformer) so callers
+        # always receive an answer rather than failing the request.
+        if llm_res is None and local_decision is None and mode == "llm":
+            loop = asyncio.get_running_loop()
+            try:
+                local = await asyncio.wait_for(
+                    loop.run_in_executor(None, self._sync_predict_local_tiers, cleaned_text), timeout=5.0
+                )
+            except Exception as e:
+                logger.error(f"Fallback local tiers failed or timed out: {e}")
+                local = {"fast": None, "distilbert": None, "errors": {"all": str(e)}}
+            for tier in local["errors"]:
+                warnings.append(f"local_{tier}_failed")
+            if local["fast"] is not None:
+                label, conf = local["fast"]
+                votes[fast_source] = {"label": SENTIMENT_MAP.get(label, "neutral"), "confidence": round(conf, 4)}
+                local_decision = (fast_source, label, conf)
+            if local["distilbert"] is not None:
+                label, conf = local["distilbert"]
+                votes["local:transformer"] = {"label": SENTIMENT_MAP.get(label, "neutral"), "confidence": round(conf, 4)}
+                local_decision = ("local:transformer", label, conf)
+
         # 3. Decide, and report exactly who decided
         if llm_res is not None:
             source, label, confidence, explanation = llm_res["source"], llm_res["label"], None, llm_res["explanation"]
             fallback_triggered = mode == "hybrid"
+            sarcastic = llm_res.get("sarcastic", False)
+            sarcasm_confidence = llm_res.get("sarcasm_confidence")
+            emotion = llm_res.get("emotion", "neutral")
         elif local_decision is not None:
             source, label, confidence = local_decision
             explanation = None
             fallback_triggered = llm_attempted  # LLM was wanted but failed, so we fell back to local
+            sarcastic = None
+            sarcasm_confidence = None
+            emotion = None
         else:
             raise RuntimeError("No model available: local models failed to load/run and no LLM answered.")
 
@@ -277,6 +316,9 @@ class PredictionPipeline:
             "inference_mode": mode,
             "fallback_triggered": fallback_triggered,
             "explanation": explanation,
+            "sarcastic": sarcastic,
+            "sarcasm_confidence": sarcasm_confidence,
+            "emotion": emotion,
             "contributions": contributions,
             "votes": votes,
             "warnings": warnings,

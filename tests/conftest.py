@@ -6,6 +6,8 @@ import tempfile
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="sentiment_tests_"), "test.db").replace("\\", "/")
 for _key in ("GROQ_API_KEY", "HF_API_TOKEN", "HF_TOKEN"):
     os.environ[_key] = ""
+os.environ["INGEST_TOKEN"] = ""
+os.environ["LOCAL_UI_ENV_AUTH"] = "false"
 os.environ["INFERENCE_MODE"] = "local"
 
 import numpy as np
@@ -120,5 +122,6 @@ def env(app_module, monkeypatch, tmp_path_factory):
     app_module.predict_cache.clear()
     app_module.search_analysis_cache.clear()
     monkeypatch.setattr(app_module, "pipeline", FakePipeline())
+    monkeypatch.setattr(app_module, "web_search", None)
     yield TestClient(app_module.app), Session
     app_module.app.dependency_overrides.clear()

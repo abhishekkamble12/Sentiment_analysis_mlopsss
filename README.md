@@ -90,8 +90,7 @@ API:    /api/v1/...   topics, posts, trends, drift, alerts, insights, agent runs
 | Posts worth a human label | `GET /api/v1/annotation/queue`, `GET /api/v1/annotation/export` (Label Studio, no model labels) | refresh when `API_AUTH=true` |
 | Prometheus metrics | `GET /metrics` | optional `METRICS_TOKEN` |
 
-Keys go in the `X-API-Key` header (the older `X-Ingest-Token` header works too). The endpoints marked **yes** stay
-closed (503) until you set `INGEST_TOKEN` or create a key:
+Keys go in the `X-API-Key` header (the older `X-Ingest-Token` header works too). The endpoints marked **yes** stay closed (503) until you set `INGEST_TOKEN` or create a key:
 
 ```bash
 python -m tweet_sentiment_classifier.app.core.auth create "my laptop"     # prints the key once; only its hash is stored
@@ -100,11 +99,16 @@ python -m tweet_sentiment_classifier.app.agent.evaluation --oracle        # harn
 python -m tweet_sentiment_classifier.app.agent.evaluation --out artifacts/agent_eval   # real model (needs a key)
 ```
 
+For local browser use, set `INGEST_TOKEN` and `LOCAL_UI_ENV_AUTH=true` in the backend `.env`. Requests from the
+loopback UI then use the token server-side; it is never exposed to JavaScript or stored in the browser. Keep
+`LOCAL_UI_ENV_AUTH=false` for deployed or reverse-proxied services. External API clients still need to send
+`X-API-Key` or `X-Ingest-Token`.
+
 Everything is optional and off by default; the main settings (full list in `.env.example`):
 
 | Setting | Effect |
 |---|---|
-| `INGEST_TOKEN`, `API_AUTH` | shared secret for protected endpoints; `API_AUTH=true` also protects topic writes |
+| `INGEST_TOKEN`, `API_AUTH`, `LOCAL_UI_ENV_AUTH` | server secret for protected endpoints; local UI auth is loopback-only, and `API_AUTH=true` also protects topic writes |
 | `GROQ_API_KEY` / `LLM_PROVIDER` + `LLM_MODEL` | turns on themes naming, the daily note and the agent (Groq, OpenAI or Anthropic) |
 | `LLM_DAILY_TOKEN_BUDGET`, `AGENT_MAX_STEPS`, `AGENT_MAX_TOKENS` | hard limits on LLM spend |
 | `ABSTAIN_THRESHOLD` | local answers below this confidence become "uncertain" |
@@ -244,6 +248,59 @@ Existing databases created by older versions need the migration:
 ```bash
 alembic upgrade head
 ```
+
+### Groq LLM-only inference with sarcasm and emotion
+
+Set these values in `.env`:
+
+```dotenv
+INFERENCE_MODE=llm
+LLM_PROVIDER=groq
+LLM_MODEL=openai/gpt-oss-120b
+GROQ_API_KEY=<your Groq key>
+```
+
+In this mode, predictions are sent through Groq's HTTPS API and the app does not silently replace a
+provider failure with the local sklearn model. Groq responses are required to include sentiment, sarcasm,
+sarcasm confidence, dominant emotion, and a short explanation. Hugging Face chat inference can be used
+as an additional fallback by setting `HF_TOKEN` while Groq is unavailable or misconfigured.
+
+### macOS/Linux quick start
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+python -m alembic upgrade head
+python app.py
+```
+
+In a second terminal:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/app`. For a fresh local demo database and a credential-free smoke check:
+
+```bash
+python scripts/reset_demo.py --yes
+python app.py
+# in another terminal
+python scripts/demo_smoke.py
+```
+
+To launch the backend and React development server together:
+
+```bash
+python scripts/start_demo.py
+```
+
+The complete rehearsal sequence, sample input, backup procedure, and limitation handling are in
+[docs/DEMO.md](docs/DEMO.md).
 
 ## Training pipeline
 

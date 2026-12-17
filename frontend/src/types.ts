@@ -27,6 +27,9 @@ export interface PredictionResult {
   inference_mode: string
   fallback_triggered: boolean
   explanation: string | null
+  sarcastic: boolean | null
+  sarcasm_confidence: number | null
+  emotion: 'neutral' | 'joy' | 'love' | 'sadness' | 'anger' | 'fear' | 'surprise' | 'disgust' | 'mixed' | null
   contributions: Contributions | null
   votes: Record<string, { label: Sentiment; confidence: number | null }>
   warnings: string[]
@@ -95,6 +98,9 @@ export interface CsvRowResult {
   prediction: Sentiment
   confidence: number | null
   model_used: string
+  sarcastic?: boolean | null
+  sarcasm_confidence?: number | null
+  emotion?: string
 }
 
 export interface CsvUploadResponse {

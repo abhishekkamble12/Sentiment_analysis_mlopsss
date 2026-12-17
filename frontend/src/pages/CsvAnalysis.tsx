@@ -30,12 +30,14 @@ export default function CsvAnalysis() {
 
   const download = () => {
     if (!data) return
-    const header = 'text,prediction,confidence,model_used\n'
+    const header = 'text,prediction,confidence,emotion,sarcastic,sarcasm_confidence,model_used\n'
     const rows = data.results
       .map((r) => {
         const safe = r.text.replace(/"/g, '""').replace(/\n/g, ' ')
         const conf = r.confidence == null ? '' : r.confidence
-        return `"${safe}",${r.prediction},${conf},${r.model_used}`
+        const sarcasmConfidence = r.sarcasm_confidence == null ? '' : r.sarcasm_confidence
+        const sarcasm = r.sarcastic == null ? '' : r.sarcastic ? 'true' : 'false'
+        return `"${safe}",${r.prediction},${conf},${r.emotion ?? ''},${sarcasm},${sarcasmConfidence},${r.model_used}`
       })
       .join('\n')
     const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' })

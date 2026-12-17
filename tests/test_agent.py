@@ -93,6 +93,72 @@ def test_search_then_answer_with_a_verified_citation(world, app_module, monkeypa
     assert run.tokens_in == 20 and run.tokens_out == 10 and run.latency_ms is not None
 
 
+def test_agent_step_normalizes_tool_name_in_action_and_empty_topic_prompt(world, app_module, monkeypatch):
+    from tests.test_topics_ingestion import FakeSource, post
+    _, Session, _, _ = world
+    with Session() as db:
+        empty_topic = Topic(name="iphone duo", query="find about it", sources=["google_news"])
+        db.add(empty_topic)
+        db.commit()
+        empty_tid = empty_topic.id
+
+    step = runner.AgentStep.model_validate({"action": "search_web", "args": {"query": "iphone duo"}})
+    assert step.action == "tool" and step.tool == "search_web"
+    step_final = runner.AgentStep.model_validate({"answer": "Summary.", "citations": []})
+    assert step_final.action == "final"
+
+    monkeypatch.setattr(app_module, "sources", {"google_news": FakeSource([post(1, "iPhone Duo news")])})
+    provider = use_model(app_module, monkeypatch, Scripted([
+        json.dumps({"action": "search_web", "args": {"query": "iphone duo"}}),
+        final("Covered [10005].", [10005]),
+    ]))
+    run = run_once(Session, app_module, "iphone duo", empty_tid)
+    assert run.status == "done" and run.answer["verified"] is True
+    assert "stored_posts: 0" in provider.calls[0][1] and "search_web" in provider.calls[0][1]
+
+
+def test_step_one_prompt_instructs_model_to_call_tools_before_answering(world, app_module, monkeypatch):
+    _, Session, tid, ids = world
+    any_topic = use_model(app_module, monkeypatch, Scripted([
+        tool("list_topics"),
+        tool("search_posts", topic_id=tid, query="petrol"),
+        lambda s, u: final(f"Yes [{ids[0]}].", [ids[0]]),
+    ]))
+    run = run_once(Session, app_module, "Karan johar", None)
+    assert run.status == "done" and run.answer["verified"] is True
+    assert "no tools called yet" in any_topic.calls[0][1]
+    assert "Monitored topics in DB:" in any_topic.calls[0][1]
+    assert "search_web" in any_topic.calls[0][1]
+
+    scoped = use_model(app_module, monkeypatch, Scripted([
+        tool("search_posts", topic_id=tid, query="petrol"),
+        lambda s, u: final(f"Yes [{ids[0]}].", [ids[0]]),
+    ]))
+    run_scoped = run_once(Session, app_module, "What changed?", tid)
+    assert run_scoped.status == "done" and run_scoped.answer["verified"] is True
+    assert "no tools called yet" in scoped.calls[0][1]
+    assert "search_posts" in scoped.calls[0][1]
+
+    with Session() as db:
+        t = build_tools(app_module, db)
+        assert t["search_posts"].args.model_validate({"topic_id": tid, "query": "q", "sentiment": "all"}).sentiment is None
+
+
+def test_step_one_final_without_tools_is_rejected_once_for_unscoped_ask(world, app_module, monkeypatch):
+    from tests.test_topics_ingestion import FakeSource, post
+    _, Session, _, _ = world
+    monkeypatch.setattr(app_module, "sources", {"google_news": FakeSource([post(1, "Samsung news")])})
+    provider = use_model(app_module, monkeypatch, Scripted([
+        final("I need to retrieve the list of monitored topics before proceeding."),
+        tool("search_web", query="Samsung"),
+        final("Samsung coverage is positive [10005].", [10005]),
+    ]))
+    run = run_once(Session, app_module, "Samsung", None)
+    assert run.status == "done" and run.answer["verified"] is True
+    assert run.answer["citations"] == [10005]
+    assert "Rejected action='final'" in provider.calls[1][1]
+
+
 def test_a_citation_the_agent_never_retrieved_is_removed(world, app_module, monkeypatch):
     _, Session, tid, ids = world
     use_model(app_module, monkeypatch, Scripted([
@@ -160,7 +226,7 @@ def test_token_limit_ends_the_session(world, app_module, monkeypatch):
 def test_model_failures_end_the_session_cleanly(world, app_module, monkeypatch):
     _, Session, tid, _ = world
     use_model(app_module, monkeypatch, Scripted(["not json at all"]))
-    assert run_once(Session, app_module).error == "the model did not return a valid step"
+    assert "failed to return a valid Agent response" in run_once(Session, app_module).error
     use_model(app_module, monkeypatch, Scripted([final("x")]), budget=0)
     assert "token budget" in run_once(Session, app_module).error
 
@@ -253,6 +319,101 @@ def test_classify_uses_the_prediction_pipeline(world, app_module):
         assert len(out) == 1 and out[0]["prediction"] == "positive"  # FakePipeline answers positive
         with pytest.raises(Exception):
             build_tools(app_module, db)["classify"].args.model_validate({"texts": []})
+
+
+def test_search_web_fetches_classifies_dedupes_and_cites(world, app_module, monkeypatch):
+    from tests.test_topics_ingestion import FakeSource, post
+    _, Session, _, _ = world
+    p1 = post(1, "New smartphone launch praised by reviewers")
+    p2 = post(2, "New smartphone launch praised by reviewers!")  # same normalized text -> deduped
+    p3 = post(3, "Battery life complaints surface in early tests")
+    monkeypatch.setattr(app_module, "sources", {"google_news": FakeSource([p1, p2, p3])})
+
+    with Session() as db:
+        out = call(build_tools(app_module, db), "search_web", query="iphone duo", k=5)
+        assert out["n_analyzed"] == 2
+        assert out["sentiment_counts"]["positive"] == 2
+        assert out["sentiment_shares"]["positive"] == 1.0
+        assert len(out["posts"]) == 2
+        first_id = out["posts"][0]["id"]
+        assert first_id > 10000 and out["posts"][0]["url"] == p1.url
+
+    use_model(app_module, monkeypatch, Scripted([
+        tool("search_web", query="iphone duo"),
+        lambda s, u: final(f"Reviews are positive [{first_id}].", [first_id]),
+    ]))
+    run = run_once(Session, app_module, "iphone duo", None)
+    assert run.status == "done" and run.answer["verified"] is True
+    assert run.answer["citations"] == [first_id]
+    assert run.answer["sources"][0]["url"] == p1.url
+
+
+def test_search_web_batches_llm_sentiment_in_one_call_when_in_llm_mode(world, app_module, monkeypatch):
+    from tests.test_topics_ingestion import FakeSource, post
+    _, Session, _, _ = world
+    monkeypatch.setattr(app_module, "sources", {
+        "google_news": FakeSource([post(1, "Great launch"), post(2, "Supply issues reported")]),
+    })
+    monkeypatch.setattr(app_module.pipeline, "inference_mode", "llm", raising=False)
+    llm_provider = use_model(app_module, monkeypatch, Scripted([
+        json.dumps({"items": [{"index": 0, "sentiment": "positive"}, {"index": 1, "sentiment": "negative"}]}),
+    ]))
+    with Session() as db:
+        out = call(build_tools(app_module, db), "search_web", query="Samsung", k=5)
+    assert len(llm_provider.calls) == 1
+    assert out["sentiment_counts"]["positive"] == 1 and out["sentiment_counts"]["negative"] == 1
+    assert out["decision_sources"] == ["llm:fake/fake-1"]
+
+
+def test_duckduckgo_web_search_interleaves_with_news_and_parses_instant_answer(world, app_module, monkeypatch):
+    from tests.test_topics_ingestion import FakeSource, post
+    from tweet_sentiment_classifier.app.sources import web
+    _, Session, _, _ = world
+
+    monkeypatch.setattr(web, "_ddgs_class", lambda: None)
+    monkeypatch.setattr(web, "_fetch_json", lambda url: {
+        "Heading": "Samsung",
+        "AbstractText": "Samsung Group is a South Korean multinational conglomerate.",
+        "AbstractURL": "https://en.wikipedia.org/wiki/Samsung",
+        "RelatedTopics": [
+            {"Text": "Samsung Electronics makes smartphones and chips.", "FirstURL": "https://duckduckgo.com/Samsung_Electronics"},
+        ],
+    })
+    ddg = web.DuckDuckGoWebSearch()
+    ddg_posts = ddg.fetch("Samsung", max_results=4)
+    assert len(ddg_posts) == 2
+    assert ddg_posts[0].source == "duckduckgo" and "Samsung Group" in ddg_posts[0].text
+    assert ddg_posts[0].url == "https://en.wikipedia.org/wiki/Samsung"
+
+    monkeypatch.setattr(app_module, "web_search", ddg)
+    monkeypatch.setattr(app_module, "sources", {"google_news": FakeSource([post(1, "Samsung launches new phone")])})
+    with Session() as db:
+        out = call(build_tools(app_module, db), "search_web", query="Samsung", k=4)
+    assert out["sources_used"] == ["duckduckgo", "google_news"]
+    assert out["n_analyzed"] == 3
+    assert [p["source"] for p in out["posts"]] == ["duckduckgo", "fake", "duckduckgo"]
+
+
+def test_duckduckgo_web_search_uses_ddgs_when_installed(monkeypatch):
+    from tweet_sentiment_classifier.app.sources import web
+
+    class FakeDDGS:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def text(self, query, max_results=6):
+            return [
+                {"title": "iPhone Duo specs", "body": "Dual screen foldable phone review", "href": "https://example.com/1"},
+                {"title": "iPhone Duo price", "body": "Launch coverage across blogs", "href": "https://example.com/2"},
+            ]
+
+    monkeypatch.setattr(web, "_ddgs_class", lambda: FakeDDGS)
+    posts = web.DuckDuckGoWebSearch().fetch("iphone duo", max_results=2)
+    assert len(posts) == 2 and posts[0].url == "https://example.com/1"
+    assert "iPhone Duo specs. Dual screen foldable phone review" == posts[0].text
 
 
 # ---- API ------------------------------------------------------------------------------------------------

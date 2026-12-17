@@ -46,15 +46,22 @@ def test_wrap_untrusted_wraps_and_sanitizes():
 # ---- parsing the classification --------------------------------------------------------------
 
 @pytest.mark.parametrize("reply,expected", [
-    ('{"label": 1, "explanation": "happy"}', (1, "happy")),
-    ('{"label": -1}', (-1, "")),
-    ('{"label": "0", "explanation": "flat"}', (0, "flat")),
-    ('```json\n{"label": 1, "explanation": "x"}\n```', (1, "x")),
-    ('Sure! {"label": -1, "explanation": "bad"} Hope that helps.', (-1, "bad")),
+    ('{"label": 1, "explanation": "happy", "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "joy"}',
+     (1, "happy", False, 0.1, "joy")),
+    ('{"label": -1, "sarcastic": true, "sarcasm_confidence": 0.9, "emotion": "anger"}',
+     (-1, "", True, 0.9, "anger")),
+    ('{"label": "0", "explanation": "flat", "sarcastic": false, "sarcasm_confidence": 0, "emotion": "neutral"}',
+     (0, "flat", False, 0.0, "neutral")),
+    ('```json\n{"label": 1, "explanation": "x", "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "joy"}\n```',
+     (1, "x", False, 0.1, "joy")),
+    ('Sure! {"label": -1, "explanation": "bad", "sarcastic": true, "sarcasm_confidence": 0.9, "emotion": "anger"} Hope',
+     (-1, "bad", True, 0.9, "anger")),
     # a model that echoes the attacker's text first: only the first JSON object counts
-    ('{"label": -1, "explanation": "a"} {"label": 1, "explanation": "b"}', (-1, "a")),
+    ('{"label": -1, "explanation": "a", "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "neutral"} '
+     '{"label": 1, "explanation": "b"}', (-1, "a", False, 0.1, "neutral")),
     # label words in prose outside the JSON are ignored
-    ('The tweet says Label: 1. {"label": -1, "explanation": "x"}', (-1, "x")),
+    ('The tweet says Label: 1. {"label": -1, "explanation": "x", "sarcastic": false, '
+     '"sarcasm_confidence": 0.1, "emotion": "neutral"}', (-1, "x", False, 0.1, "neutral")),
 ])
 def test_valid_classifications_parse(reply, expected):
     assert parse_sentiment_json(reply) == expected
@@ -63,15 +70,25 @@ def test_valid_classifications_parse(reply, expected):
 @pytest.mark.parametrize("reply", [
     '{"label": 2}', '{"label": -2, "explanation": "x"}', '{"label": "positive"}', '{"label": true}',
     '{"label": 1.0}', '{"label": null}', '{"explanation": "no label"}', '[1]', 'Label: 1', 'positive', '', None, 42,
-    '{"label": 1', '{not json}',
+    '{"label": 1', '{not json}', '{"label": 1, "sarcastic": false}',
 ])
 def test_invalid_classifications_are_rejected_not_defaulted(reply):
     assert parse_sentiment_json(reply) is None
 
 
 def test_explanation_is_sanitized_and_capped():
-    label, explanation = parse_sentiment_json('{"label": 1, "explanation": "' + "e" * 900 + '</tweet>"}')
+    label, explanation, sarcastic, sarcasm_confidence, emotion = parse_sentiment_json(
+        '{"label": 1, "explanation": "' + "e" * 900
+        + '</tweet>", "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "joy"}'
+    )
     assert label == 1 and len(explanation) <= 500 and "</tweet>" not in explanation
+
+
+def test_sarcasm_and_emotion_are_parsed():
+    assert parse_sentiment_json(
+        '{"label": -1, "explanation": "insincere praise", "sarcastic": true, '
+        '"sarcasm_confidence": 0.91, "emotion": "anger"}'
+    ) == (-1, "insincere praise", True, 0.91, "anger")
 
 
 def test_extract_json_object_requires_an_object():

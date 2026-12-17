@@ -11,6 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from tweet_sentiment_classifier.app.core import metrics
+from tweet_sentiment_classifier.app.core.llm.providers import LLMError
 from tweet_sentiment_classifier.config.env_config import get_settings
 from tweet_sentiment_classifier.entity.models import LabelCorrection, PredictionLog
 
@@ -48,7 +49,13 @@ async def predict_and_log(c, text: str, db: Session) -> Dict[str, Any]:
         return c.predict_cache[text]
 
     start_time = time.time()
-    result = await c.pipeline.predict(text)
+    try:
+        result = await c.pipeline.predict(text)
+    except LLMError:
+        raise HTTPException(
+            status_code=503,
+            detail="AI analysis is unavailable. Check your provider key, model access, and inference credits.",
+        ) from None
     metrics.PREDICTIONS.labels(result.get("decision_source") or "unknown").inc()
     latency_ms = (time.time() - start_time) * 1000
 
@@ -108,6 +115,11 @@ async def process_csv(c, file: UploadFile, db: Session) -> Dict[str, Any]:
             res = await c.pipeline.predict(text)
             metrics.PREDICTIONS.labels(res.get("decision_source") or "unknown").inc()
             latency_ms = (time.time() - start_time) * 1000
+        except LLMError:
+            raise HTTPException(
+                status_code=503,
+                detail="AI analysis is unavailable. Check your provider key, model access, and inference credits.",
+            ) from None
         except Exception as e:
             logger.warning(f"CSV row failed: {e}")
             errors.append({"text": text, "error": "prediction failed"})
@@ -120,7 +132,10 @@ async def process_csv(c, file: UploadFile, db: Session) -> Dict[str, Any]:
             "text": text,
             "prediction": pred,
             "confidence": res.get("confidence"),
-            "model_used": res.get("decision_source", "unknown")
+            "model_used": res.get("decision_source", "unknown"),
+            "sarcastic": res.get("sarcastic"),
+            "sarcasm_confidence": res.get("sarcasm_confidence"),
+            "emotion": res.get("emotion"),
         })
 
     return {"results": results, "total_processed": len(results), "distribution": distribution, "errors": errors}

@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import LLM, LOCAL, FakePipeline
+from tweet_sentiment_classifier.app.core.llm.providers import LLMError
 from tweet_sentiment_classifier.config.database import get_db
 from tweet_sentiment_classifier.entity.models import PredictionLog, ReportLog
 
@@ -42,6 +43,21 @@ def test_predict_stores_null_confidence_for_llm_decisions(env, app_module, monke
     with Session() as db:
         row = db.query(PredictionLog).one()
         assert row.confidence is None and row.model_used.startswith("llm:")
+
+
+def test_predict_reports_unavailable_llm_provider_as_service_unavailable(env, app_module, monkeypatch):
+    client, _ = env
+
+    class UnavailableLLM:
+        inference_mode = "llm"
+
+        async def predict(self, _text):
+            raise LLMError("provider unavailable")
+
+    monkeypatch.setattr(app_module, "pipeline", UnavailableLLM())
+    response = client.post("/api/predict", json={"text": "Train delayed again"})
+    assert response.status_code == 503
+    assert "provider key, model access, and inference credits" in response.json()["detail"]
 
 
 def test_predict_rejects_blank_text(env):

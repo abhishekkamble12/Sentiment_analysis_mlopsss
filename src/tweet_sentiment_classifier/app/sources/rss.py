@@ -6,6 +6,7 @@ and register it in `build_sources`.
 import hashlib
 import html
 import re
+import ssl
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -14,6 +15,11 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
 from tweet_sentiment_classifier.utils.llm_safety import is_relevant
+
+try:
+    import certifi
+except ImportError:  # minimal test/dev environments without certifi fall back to system CAs
+    certifi = None
 
 MAX_FEED_BYTES = 2_000_000
 USER_AGENT = "tweet-sentiment-monitor/1.0"
@@ -63,7 +69,9 @@ def parse_rss(xml_bytes: bytes, source: str) -> list[RawPost]:
 def fetch_url(url: str, timeout: float = 10.0) -> bytes:
     if not url.startswith("https://"):
         raise ValueError("only https feeds are fetched")
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout) as r:
+    context = ssl.create_default_context(cafile=certifi.where()) if certifi is not None else None
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout, context=context) as r:
         data = r.read(MAX_FEED_BYTES + 1)
     if len(data) > MAX_FEED_BYTES:
         raise ValueError("feed is larger than 2 MB")

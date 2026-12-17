@@ -1,8 +1,11 @@
 """API keys, write protection, rate limiting and Prometheus metrics."""
+from fastapi import HTTPException
 import pytest
+from starlette.requests import Request
 
 from tests.test_agent import Scripted, final, run_once, use_model, world  # noqa: F401  (world is a fixture)
 from tests.test_topics_ingestion import H, new_topic, topics_env  # noqa: F401  (topics_env is a fixture)
+from tweet_sentiment_classifier.app.api.v1.topics import _check_access, _is_local_ui_request
 from tweet_sentiment_classifier.app.core import auth, metrics
 from tweet_sentiment_classifier.app.core.ratelimit import RateLimiter
 from tweet_sentiment_classifier.entity.models import ApiKey
@@ -39,6 +42,51 @@ def test_protected_endpoints_accept_a_key_in_either_header(topics_env, app_modul
     with Session() as db:
         auth.revoke_key(db, 1)
     assert client.post(f"/api/v1/topics/{tid}/ingest", headers={"X-API-Key": key}).status_code == 503
+
+
+def test_env_token_is_used_only_for_loopback_browser_requests(env, app_module, monkeypatch):
+    _, Session = env
+    monkeypatch.setattr(app_module.settings, "INGEST_TOKEN", "server-secret")
+    monkeypatch.setattr(app_module.settings, "LOCAL_UI_ENV_AUTH", True)
+
+    def request(origin, host, client_ip):
+        return Request({
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/v1/agent/runs",
+            "query_string": b"",
+            "server": (host.split(":")[0], 8000),
+            "client": (client_ip, 12345),
+            "headers": [(b"host", host.encode()), (b"origin", origin.encode())],
+        })
+
+    local_request = request("http://localhost:5173", "localhost:8000", "127.0.0.1")
+    assert _is_local_ui_request(local_request)
+    with Session() as db:
+        _check_access(db, app_module, "", "", local_request)
+        with pytest.raises(HTTPException) as exc:
+            _check_access(db, app_module, "", "", request("https://evil.example", "localhost:8000", "127.0.0.1"))
+        assert exc.value.status_code == 403
+        with pytest.raises(HTTPException) as exc:
+            _check_access(db, app_module, "", "", request("http://localhost:5173", "app.example", "127.0.0.1"))
+        assert exc.value.status_code == 403
+        with pytest.raises(HTTPException) as exc:
+            _check_access(db, app_module, "", "", request("http://localhost:5173", "localhost:8000", "203.0.113.1"))
+        assert exc.value.status_code == 403
+        with pytest.raises(HTTPException) as exc:
+            _check_access(db, app_module, "wrong", "", local_request)
+        assert exc.value.status_code == 403
+
+    from fastapi.testclient import TestClient
+    browser = TestClient(app_module.app, base_url="http://localhost:8000", client=("127.0.0.1", 12345))
+    local_response = browser.post("/api/v1/agent/runs", json={"kind": "ask", "question": "test"},
+                                  headers={"Origin": "http://localhost:5173"})
+    assert local_response.status_code == 503
+    assert local_response.json()["detail"] == "The agent needs an LLM: set GROQ_API_KEY or LLM_PROVIDER."
+    remote_origin = browser.post("/api/v1/agent/runs", json={"kind": "ask", "question": "test"},
+                                headers={"Origin": "https://evil.example"})
+    assert remote_origin.status_code == 403
 
 
 def test_api_auth_protects_topic_writes_and_the_annotation_queue_but_not_public_feedback(env, app_module, monkeypatch):

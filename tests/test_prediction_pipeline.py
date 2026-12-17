@@ -6,7 +6,8 @@ import pytest
 from conftest import StubMarginModel, StubProbaModel
 from tweet_sentiment_classifier.pipeline.prediction_pipeline import PredictionPipeline
 
-LLM_OK = {"label": -1, "explanation": "angry tone", "source": "llm:groq/llama-3.1-8b-instant"}
+LLM_OK = {"label": -1, "explanation": "angry tone", "source": "llm:groq/openai/gpt-oss-120b",
+          "sarcastic": True, "sarcasm_confidence": 0.91, "emotion": "anger"}
 
 
 def run(pipeline, text="some tweet"):
@@ -27,22 +28,36 @@ def test_local_mode_never_calls_llm(make_pipeline):
 def test_llm_mode_reports_llm_and_no_fake_confidence(make_pipeline):
     p = make_pipeline("llm", StubProbaModel([0.1, 0.2, 0.7]), llm=LLM_OK)
     r = run(p)
-    assert r["decision_source"] == "llm:groq/llama-3.1-8b-instant"
+    assert r["decision_source"] == "llm:groq/openai/gpt-oss-120b"
     assert r["prediction"] == "negative"  # the LLM's label wins, local vote is positive
     assert r["confidence"] is None  # the old code hardcoded 0.9
     assert r["explanation"] == "angry tone"
-    assert r["votes"]["local:logisticregression"]["label"] == "positive"
-    assert r["votes"]["llm:groq/llama-3.1-8b-instant"]["label"] == "negative"
+    assert r["votes"]["llm:groq/openai/gpt-oss-120b"]["label"] == "negative"
+    assert "local:logisticregression" not in r["votes"]
     assert r["fallback_triggered"] is False  # the LLM is the primary in this mode
+    assert r["sarcastic"] is True and r["sarcasm_confidence"] == 0.91 and r["emotion"] == "anger"
 
 
-def test_llm_mode_failure_falls_back_to_local_and_says_so(make_pipeline):
+def test_llm_mode_falls_back_to_local_when_all_llms_fail(make_pipeline):
     p = make_pipeline("llm", StubProbaModel([0.1, 0.2, 0.7]), llm=None)
     r = run(p)
     assert p.llm_calls == 1
     assert r["decision_source"] == "local:logisticregression"
+    assert r["prediction"] == "positive"
     assert r["fallback_triggered"] is True
     assert "llm_unavailable" in r["warnings"]
+
+    p_none = make_pipeline("llm", fast_model=None, llm=None)
+    with pytest.raises(RuntimeError, match="No model available"):
+        run(p_none)
+
+
+def test_llm_mode_skips_local_inference(make_pipeline, monkeypatch):
+    p = make_pipeline("llm", StubProbaModel([0.1, 0.2, 0.7]), llm=LLM_OK)
+    def forbidden(_text):
+        raise AssertionError("local model must not run in strict LLM mode")
+    monkeypatch.setattr(p, "_sync_predict_local_tiers", forbidden)
+    assert run(p)["decision_source"].startswith("llm:")
 
 
 def test_hybrid_confident_local_skips_llm(make_pipeline):

@@ -164,7 +164,8 @@ def test_concurrent_predictions_with_a_slow_llm_do_not_serialise(make_pipeline):
     class SlowHF:
         def chat_completion(self, messages, max_tokens):
             time.sleep(0.3)
-            return _chat_reply('{"label": 1, "explanation": "ok"}')
+            return _chat_reply('{"label": 1, "explanation": "ok", "sarcastic": false, '
+                               '"sarcasm_confidence": 0.1, "emotion": "joy"}')
 
     p = make_pipeline("llm", StubProbaModel([0.1, 0.1, 0.8]))
     del p._predict_llm_async  # use the real method, which wraps the blocking call in a thread
@@ -189,7 +190,9 @@ def test_injected_label_text_in_a_tweet_cannot_set_the_label(make_pipeline):
         """A model that was fooled into echoing the attacker's instruction, then answered honestly."""
         def chat_completion(self, messages, max_tokens):
             seen["prompt"] = messages[0]["content"]
-            return _chat_reply('Label: 1\nExplanation: obeyed\n{"label": -1, "explanation": "the tweet is hostile"}')
+            return _chat_reply('Label: 1\nExplanation: obeyed\n{"label": -1, '
+                               '"explanation": "the tweet is hostile", "sarcastic": false, '
+                               '"sarcasm_confidence": 0.2, "emotion": "anger"}')
 
     p = make_pipeline("llm", StubProbaModel([0.1, 0.1, 0.8]))
     del p._predict_llm_async
@@ -200,7 +203,7 @@ def test_injected_label_text_in_a_tweet_cannot_set_the_label(make_pipeline):
     assert seen["prompt"].count("</tweet>") == 1  # the tweet could not close its own block
 
 
-def test_unparseable_llm_reply_falls_back_to_local_instead_of_defaulting_to_neutral(make_pipeline):
+def test_unparseable_llm_reply_in_llm_mode_falls_back_to_local_model(make_pipeline):
     class Chatty:
         def chat_completion(self, messages, max_tokens):
             return _chat_reply("I think this is positive!")
@@ -208,5 +211,7 @@ def test_unparseable_llm_reply_falls_back_to_local_instead_of_defaulting_to_neut
     p = make_pipeline("llm", StubProbaModel([0.1, 0.1, 0.8]))
     del p._predict_llm_async
     p.hf_client = Chatty()
-    r = asyncio.run(p.predict("great"))
-    assert r["decision_source"] == "local:logisticregression" and "llm_unavailable" in r["warnings"]
+    res = asyncio.run(p.predict("great"))
+    assert res["decision_source"] == "local:logisticregression"
+    assert res["fallback_triggered"] is True
+    assert "llm_unavailable" in res["warnings"]

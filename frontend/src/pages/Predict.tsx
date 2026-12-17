@@ -116,13 +116,19 @@ function ResultView({ result, text }: { result: PredictionResult; text: string }
       {/* Decision source + latency */}
       <div className="grid grid-cols-2 gap-3">
         <div className="glass-card p-4">
-          <p className="text-xs text-slate-400 mb-1">Decision Source</p>
+          <p className="text-xs text-slate-400 mb-1">Analysis Engine</p>
           <span className="inline-block px-2 py-1 text-xs font-mono rounded-md bg-slate-800 border border-slate-700 text-indigo-300">
-            {result.decision_source}
+            {result.decision_source.startsWith('llm:')
+              ? 'AI Inference'
+              : result.fallback_triggered
+                ? 'Local ML Fallback'
+                : result.inference_mode === 'hybrid'
+                  ? 'Adaptive AI Analysis'
+                  : 'Local ML Model'}
           </span>
           <p className="text-xs text-slate-500 mt-2">
-            Mode: <span className="text-slate-300">{result.inference_mode}</span>
-            {result.fallback_triggered && <span className="text-rose-400"> · fallback used</span>}
+            Source: <span className="text-slate-300 font-mono">{result.decision_source}</span>
+            {result.fallback_triggered && <span className="text-amber-400"> · fallback used</span>}
           </p>
         </div>
         <div className="glass-card p-4">
@@ -134,9 +140,37 @@ function ResultView({ result, text }: { result: PredictionResult; text: string }
         </div>
       </div>
 
+      {/* Sentiment-language metadata (including LLM-mode sarcasm and emotion analysis) */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="glass-card p-4">
+          <p className="text-xs text-slate-400 mb-1">Dominant Emotion</p>
+          <span className="text-sm font-semibold capitalize text-violet-300">
+            {result.emotion ?? 'Not analyzed'}
+          </span>
+        </div>
+        <div className="glass-card p-4">
+          <p className="text-xs text-slate-400 mb-1">Sarcasm</p>
+          <span className={`text-sm font-semibold ${result.sarcastic ? 'text-amber-300' : 'text-slate-300'}`}>
+            {result.sarcastic === null ? 'Not analyzed' : result.sarcastic ? 'Detected' : 'Not detected'}
+          </span>
+          {result.sarcasm_confidence != null && (
+            <span className="ml-2 text-xs font-mono text-slate-500">
+              {Math.round(result.sarcasm_confidence * 100)}%
+            </span>
+          )}
+        </div>
+      </div>
+      {(result.emotion === null || result.sarcastic === null) && (
+        <p className="text-xs text-amber-300">
+          Sarcasm and emotion were not analyzed in this inference mode. Enable LLM inference to use those features.
+        </p>
+      )}
+
       {/* Explanation / votes */}
       <div className="glass-card p-4 flex-1 min-h-0 overflow-y-auto">
-        <p className="text-xs text-slate-500 mb-2">Model reasoning & votes</p>
+        <p className="text-xs text-slate-500 mb-2">
+          {result.decision_source.startsWith('llm:') ? 'Analysis explanation' : 'Model reasoning & votes'}
+        </p>
         {uncertain && (
           <p className="text-sm text-amber-300 mb-3">
             The model's confidence is below the abstain threshold, so no label is reported.
@@ -152,7 +186,7 @@ function ResultView({ result, text }: { result: PredictionResult; text: string }
           </p>
         )}
 
-        {voteEntries.length > 0 && (
+        {!result.decision_source.startsWith('llm:') && voteEntries.length > 0 && (
           <div className="mt-4 pt-3 border-t border-slate-800">
             <p className="text-xs text-slate-500 mb-2">Votes from each model that ran</p>
             <div className="space-y-1">

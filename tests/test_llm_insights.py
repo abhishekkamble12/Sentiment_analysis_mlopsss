@@ -53,6 +53,54 @@ def test_openai_compatible_builds_the_request_and_reads_the_reply(monkeypatch):
     assert seen["timeout"] == 12
 
 
+def test_groq_gpt_oss_request_uses_structured_json_without_temperature(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        providers,
+        "_post_json",
+        lambda url, headers, body, timeout: (
+            seen.update(body=body) or {"choices": [{"message": {"content": "{}"}}], "usage": {}}
+        ),
+    )
+    providers.OpenAICompatible("groq", providers.GROQ_URL, "KEY", "openai/gpt-oss-120b").complete("sys", "usr")
+    assert seen["body"]["response_format"] == {"type": "json_object"}
+    assert "temperature" not in seen["body"]
+    assert seen["body"]["max_tokens"] >= 2048
+
+
+def test_openai_compatible_retries_without_response_format_on_json_validate_failed(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers, body, timeout):
+        calls.append(body)
+        if "response_format" in body:
+            raise LLMError("HTTP 400 (json_validate_failed) from api.groq.com")
+        return {"choices": [{"message": {"content": "", "reasoning": '{"action":"tool","tool":"list_topics","args":{}}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+    monkeypatch.setattr(providers, "_post_json", fake_post)
+    out = providers.OpenAICompatible("groq", providers.GROQ_URL, "KEY", "openai/gpt-oss-120b").complete("sys", "usr")
+    assert len(calls) == 2
+    assert "response_format" in calls[0] and "response_format" not in calls[1]
+    assert '"list_topics"' in out.text and out.tokens_in == 10 and out.tokens_out == 5
+
+
+def test_openai_compatible_prefers_json_in_reasoning_over_prose_content(monkeypatch):
+    monkeypatch.setattr(
+        providers,
+        "_post_json",
+        lambda *a, **k: {
+            "choices": [{"message": {
+                "content": "Here is my summary without JSON.",
+                "reasoning": 'Call tool {"action":"tool","tool":"search_web","args":{"query":"Samsung"}}',
+            }}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 4},
+        },
+    )
+    out = providers.OpenAICompatible("groq", providers.GROQ_URL, "KEY", "openai/gpt-oss-120b").complete("sys", "usr")
+    assert '"search_web"' in out.text
+
+
 def test_anthropic_builds_the_request_and_reads_the_reply(monkeypatch):
     seen = {}
 
@@ -76,7 +124,7 @@ def test_malformed_provider_replies_become_llm_errors(monkeypatch):
 def test_http_errors_do_not_leak_the_key_or_the_body(monkeypatch):
     import urllib.error
 
-    def boom(request, timeout):
+    def boom(request, timeout, **kwargs):
         raise urllib.error.HTTPError(request.full_url, 401, "bad key SECRET-KEY", {}, None)
     monkeypatch.setattr(providers.urllib.request, "urlopen", boom)
     with pytest.raises(LLMError) as e:
@@ -116,18 +164,48 @@ def test_identical_requests_are_served_from_the_cache(env):
         assert c.tokens_today(db, NOW) == 45
 
 
-def test_invalid_answers_are_retried_once_then_reported_as_none(env):
+def test_invalid_answers_are_retried_twice_then_reported_as_none(env):
     _, Session = env
-    replies = iter(["not json", '{"wrong": 1}'])
+    replies = iter(["not json", '{"wrong": 1}', '{"still": "wrong"}'])
     p = FakeProvider(lambda s, u: next(replies))
     with Session() as db:
         assert call(client(p), db) is None
-        assert len(p.calls) == 2  # tried twice, never more
+        assert len(p.calls) == 3  # retries twice, never more
         assert db.query(LlmCall).filter_by(ok=True).count() == 0
 
     replies = iter(["```json\n{garbage", '{"ok": "second try"}'])
+    p = FakeProvider(lambda s, u: next(replies))
     with Session() as db:
-        assert call(client(FakeProvider(lambda s, u: next(replies))), db, user="x").ok == "second try"
+        assert call(client(p), db, user="x").ok == "second try"
+    assert "conforms to this schema" in p.calls[1][1]
+
+
+def test_build_providers_adds_groq_fallback_models_and_client_falls_back_on_rate_limit(env):
+    _, Session = env
+    settings = SimpleNamespace(
+        LLM_PROVIDER="groq", LLM_MODEL="openai/gpt-oss-120b", GROQ_API_KEY="g",
+        OPENAI_API_KEY="", ANTHROPIC_API_KEY="", LLM_TIMEOUT_SECONDS=30,
+    )
+    chain = providers.build_providers(settings)
+    assert [p.model for p in chain] == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+
+    class RateLimitedProvider:
+        name, model = "groq", "openai/gpt-oss-120b"
+
+        def complete(self, *a, **k):
+            raise LLMError("HTTP 429 (rate_limit_exceeded) from api.groq.com")
+
+    class BackupProvider:
+        name, model = "groq", "qwen/qwen3.8-27b"
+
+        def complete(self, *a, **k):
+            return LLMResponse('{"ok": "backup"}', 8, 4)
+
+    with Session() as db:
+        c = LLMClient(RateLimitedProvider(), 10_000, fallback_providers=[BackupProvider()])
+        assert call(c, db).ok == "backup"
+        row = db.query(LlmCall).filter_by(ok=True).one()
+        assert row.model == "qwen/qwen3.8-27b"
 
 
 def test_provider_errors_are_retried_and_do_not_raise(env):
@@ -139,7 +217,25 @@ def test_provider_errors_are_retried_and_do_not_raise(env):
             raise LLMError("HTTP 503")
     p = Down("")
     with Session() as db:
-        assert call(client(p), db) is None and len(p.calls) == 2
+        assert call(client(p), db) is None and len(p.calls) == 3
+
+
+def test_invalid_response_after_provider_error_recovers_with_schema_retry(env):
+    _, Session = env
+    replies = iter(["not json", '{"ok": "recovered"}'])
+
+    class Unstable(FakeProvider):
+        def complete(self, system, user, max_tokens=600):
+            if not self.calls:
+                self.calls.append((system, user))
+                raise LLMError("HTTP 503")
+            return super().complete(system, user, max_tokens)
+
+    p = Unstable(lambda s, u: next(replies))
+    with Session() as db:
+        result = call(client(p), db)
+    assert result.ok == "recovered"
+    assert len(p.calls) == 3 and "conforms to this schema" in p.calls[2][1]
 
 
 def test_the_daily_budget_stops_calls_but_cached_answers_still_work(env):

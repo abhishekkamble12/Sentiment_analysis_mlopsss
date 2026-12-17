@@ -29,6 +29,8 @@ const ALERT = { id: 7, kind: 'negative_spike', message: 'Negative share rose fro
 beforeAll(() => {
   // recharts measures its container with ResizeObserver, which jsdom does not have
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  // Downloads are browser navigation side effects; jsdom cannot navigate to blob URLs.
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 })
 
 beforeEach(() => {
@@ -181,6 +183,12 @@ describe('Agent', () => {
     expect((screen.getByRole('button', { name: /Run/ }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: '1' } })
     expect((screen.getByRole('button', { name: /Run/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('explains live search fallback when no monitored topics exist yet', async () => {
+    m.topics.mockResolvedValue([])
+    render(<Agent />)
+    expect(await screen.findByText(/No monitored topics are saved yet/)).toBeTruthy()
   })
 })
 

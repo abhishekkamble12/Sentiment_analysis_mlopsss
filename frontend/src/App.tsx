@@ -135,7 +135,7 @@ function ApiKeyField() {
   return (
     <div className="hidden md:block px-4 pb-3">
       <label className="flex items-center gap-1.5 text-xs text-slate-400 mb-1">
-        <KeyRound className="w-3.5 h-3.5" /> API key
+        <KeyRound className="w-3.5 h-3.5" /> API key (optional)
       </label>
       <input
         type="password"
@@ -143,7 +143,7 @@ function ApiKeyField() {
         spellCheck={false}
         value={value}
         onChange={(e) => { setValue(e.target.value); keyStore.set(e.target.value.trim()) }}
-        placeholder="needed for protected actions"
+        placeholder="optional for local UI"
         className="input-base !py-2 !text-xs"
       />
     </div>

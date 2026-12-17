@@ -25,6 +25,7 @@ Put these in the host's environment (never in a file under version control). `.e
 | `DATABASE_URL` | Postgres URL. SQLite works for a single machine but not across `web` and `worker` containers. |
 | `POSTGRES_PASSWORD` | Required by `docker-compose.yml`. |
 | `INGEST_TOKEN` or API keys | Without one of them the ingestion, insight and agent endpoints answer 503 on purpose. |
+| `LOCAL_UI_ENV_AUTH` | Keep `false` on deployments and reverse-proxied services. It is only for local loopback browser UI access. |
 | `API_AUTH=true` | Topic create/delete and the annotation refresh then also need a key. |
 | `RATE_LIMIT_*` | Per client IP. Set `TRUST_PROXY=true` **only** behind a proxy you control that sets `X-Forwarded-For`; otherwise anyone can spoof it. |
 | `METRICS_TOKEN` | `/metrics` is open without it. Also put the token in `monitoring/prometheus.yml`. |

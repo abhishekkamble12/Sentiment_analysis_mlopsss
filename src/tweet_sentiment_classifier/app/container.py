@@ -7,8 +7,9 @@ import logging
 
 from tweet_sentiment_classifier.app.core.cache import TTLCache
 from tweet_sentiment_classifier.app.core.llm.client import LLMClient
-from tweet_sentiment_classifier.app.core.llm.providers import build_provider
+from tweet_sentiment_classifier.app.core.llm.providers import build_providers
 from tweet_sentiment_classifier.app.sources.rss import build_sources
+from tweet_sentiment_classifier.app.sources.web import DuckDuckGoWebSearch
 from tweet_sentiment_classifier.config.env_config import get_settings
 
 logger = logging.getLogger("api")
@@ -33,7 +34,13 @@ class Container:
         self.predict_cache = TTLCache(ttl_seconds=3600, max_size=1000)
         self.search_analysis_cache = TTLCache(ttl_seconds=3600, max_size=500)
         self.sources = build_sources(self.settings.RSS_FEEDS)  # tests replace these with fakes
-        self.llm = LLMClient(build_provider(self.settings), self.settings.LLM_DAILY_TOKEN_BUDGET)  # tests swap it
+        self.web_search = DuckDuckGoWebSearch()  # DuckDuckGo internet search (tests set None or fake)
+        providers = build_providers(self.settings)
+        self.llm = LLMClient(
+            providers[0] if providers else None,
+            self.settings.LLM_DAILY_TOKEN_BUDGET,
+            fallback_providers=providers[1:],
+        )  # tests swap it
         self.app = None  # set by create_app
 
     @classmethod

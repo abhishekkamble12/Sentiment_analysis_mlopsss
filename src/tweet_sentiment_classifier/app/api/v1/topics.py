@@ -1,7 +1,9 @@
 """Topics to monitor, the posts collected for them, and the endpoints that trigger collection."""
+from ipaddress import ip_address
 from typing import List
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -23,26 +25,46 @@ class TopicRequest(BaseModel):
     sources: List[str] = ["google_news"]
 
 
-def _check_access(db: Session, c, x_ingest_token: str, x_api_key: str) -> None:
-    verdict = auth.authorize(db, [x_ingest_token, x_api_key], c.settings.INGEST_TOKEN)
+def _is_local_ui_request(request: Request) -> bool:
+    """Only trust browser requests from a loopback client and loopback origin/host."""
+    if request.client is None:
+        return False
+    try:
+        client_is_local = ip_address(request.client.host).is_loopback
+        origin_host = urlsplit(request.headers.get("origin", "")).hostname
+    except ValueError:
+        return False
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+    return (client_is_local and origin_host in local_hosts and
+            (request.url.hostname or "").lower() in local_hosts)
+
+
+def _check_access(db: Session, c, x_ingest_token: str, x_api_key: str, request: Request) -> None:
+    presented = [x_ingest_token, x_api_key]
+    if (not any(presented) and c.settings.LOCAL_UI_ENV_AUTH and c.settings.INGEST_TOKEN and
+            _is_local_ui_request(request)):
+        presented.append(c.settings.INGEST_TOKEN)
+    verdict = auth.authorize(db, presented, c.settings.INGEST_TOKEN)
     if verdict == "disabled":
-        raise HTTPException(status_code=503, detail="Protected endpoints are disabled: set INGEST_TOKEN or create an "
-                            "API key (python -m tweet_sentiment_classifier.app.core.auth create NAME).")
+        raise HTTPException(status_code=503, detail="Protected endpoints are disabled: set INGEST_TOKEN in the "
+                            "backend environment (and LOCAL_UI_ENV_AUTH=true for local browser use), or create an "
+                            "API key.")
     if verdict == "denied":
-        raise HTTPException(status_code=403, detail="Invalid or missing key. Send it as X-API-Key (or X-Ingest-Token).")
+        raise HTTPException(status_code=403, detail="Invalid or missing key. For local browser use, set "
+                            "LOCAL_UI_ENV_AUTH=true with INGEST_TOKEN; otherwise send X-API-Key (or X-Ingest-Token).")
 
 
-def require_ingest_token(x_ingest_token: str = Header(default=""), x_api_key: str = Header(default=""),
+def require_ingest_token(request: Request, x_ingest_token: str = Header(default=""), x_api_key: str = Header(default=""),
                          db: Session = Depends(get_db), c=Depends(get_container)) -> None:
     """Always required: these endpoints collect data or spend LLM tokens."""
-    _check_access(db, c, x_ingest_token, x_api_key)
+    _check_access(db, c, x_ingest_token, x_api_key, request)
 
 
-def require_write(x_ingest_token: str = Header(default=""), x_api_key: str = Header(default=""),
+def require_write(request: Request, x_ingest_token: str = Header(default=""), x_api_key: str = Header(default=""),
                   db: Session = Depends(get_db), c=Depends(get_container)) -> None:
     """Required only when API_AUTH is on (a deployment), so local use stays frictionless."""
     if c.settings.API_AUTH:
-        _check_access(db, c, x_ingest_token, x_api_key)
+        _check_access(db, c, x_ingest_token, x_api_key, request)
 
 
 def _topic_or_404(db: Session, topic_id: int) -> Topic:

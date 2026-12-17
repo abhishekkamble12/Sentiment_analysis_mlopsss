@@ -40,6 +40,11 @@ export default function Agent() {
   }, [runId])
 
   const canStart = !busy && (kind === 'report' ? topicId !== '' : question.trim().length > 0)
+  const selectedTopic = topics.data?.find((t) => t.id === topicId) ?? null
+  const noStoredPosts = topics.data != null && (
+    topics.data.length === 0
+    || (selectedTopic ? selectedTopic.posts === 0 : topics.data.every((t) => t.posts === 0))
+  )
 
   const start = async () => {
     setError(null)
@@ -60,9 +65,10 @@ export default function Agent() {
     <div className="space-y-4">
       <Card>
         <p className="text-sm text-slate-400 mb-4">
-          The agent answers from your stored posts using a fixed set of tools (search, trends, themes, alerts). It cites
-          the posts it used, and any citation it cannot back with a retrieved post is removed. Starting a session spends
-          LLM tokens, so it needs an API key (set it in the sidebar).
+          The agent answers from your stored topic posts or searches across the internet (DuckDuckGo and public news)
+          and classifies its sentiment. It cites the posts it used, and any citation it cannot back with a retrieved
+          post is removed. Starting a session spends LLM tokens. For local use, enable environment authorization in the
+          backend `.env`; the token stays server-side and is never sent to or stored in the browser.
         </p>
         <div className="grid grid-cols-1 md:grid-cols-[12rem_1fr_auto] gap-3">
           <select className="input-base" value={kind} onChange={(e) => setKind(e.target.value as 'ask' | 'report')}>
@@ -82,6 +88,13 @@ export default function Agent() {
           <input className="input-base mt-3" maxLength={500} placeholder="e.g. Why did negativity rise this week?"
             value={question} onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && canStart && start()} />
+        )}
+        {noStoredPosts && (
+          <p className="mt-3 text-xs text-slate-400">
+            {topics.data?.length === 0
+              ? 'No monitored topics are saved yet — questions on "Any topic" will search live public news and classify sentiment on the fly. Add topics in Topic Monitor to track trends and alerts over time.'
+              : 'No collected posts yet for the selected topic — you can still ask a question to search live public news, or run Collect now in Topic Monitor.'}
+          </p>
         )}
         {error && <div className="mt-3"><ErrorBanner message={error} /></div>}
       </Card>

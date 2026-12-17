@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # LLM insights (themes, daily digest). Empty LLM_PROVIDER = groq when GROQ_API_KEY is set, else disabled;
     # the themes still work without an LLM (labelled by their top words).
     LLM_PROVIDER: str = ""  # groq | openai | anthropic
-    LLM_MODEL: str = ""  # groq/anthropic have defaults; openai needs it set
+    LLM_MODEL: str = ""  # groq defaults to openai/gpt-oss-120b
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     LLM_DAILY_TOKEN_BUDGET: int = 200_000
@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     AGENT_TIMEOUT_SECONDS: int = 90
     # Hardening. The defaults keep local use frictionless; .env.docker turns them on for deployments.
     API_AUTH: bool = False  # true: creating/deleting topics and queueing annotations also need a key
+    LOCAL_UI_ENV_AUTH: bool = False  # allow loopback browser UI requests to use INGEST_TOKEN without exposing it
     RATE_LIMIT_PER_MINUTE: int = 0  # per client, read requests (0 = off)
     RATE_LIMIT_WRITE_PER_MINUTE: int = 0  # per client, POST/PUT/DELETE requests (0 = off)
     TRUST_PROXY: bool = False  # true only behind a proxy you control: the client is the first X-Forwarded-For entry

@@ -30,7 +30,8 @@ def test_llm_classifier_caches_retries_and_never_invents_labels(tmp_path):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("429 rate limited")
-        return '{"label": 1, "explanation": "x"}' if "great" in prompt else "no idea"
+        return ('{"label": 1, "explanation": "x", "sarcastic": false, '
+                '"sarcasm_confidence": 0.1, "emotion": "joy"}') if "great" in prompt else "no idea"
 
     clf = llm_eval.CachedLLMClassifier(complete, "fake", tmp_path / "cache.jsonl", sleep=lambda s: None)
     assert clf.classify("great day") == 1                      # survived one rate-limit error
@@ -42,7 +43,10 @@ def test_llm_classifier_caches_retries_and_never_invents_labels(tmp_path):
 def test_evaluate_llm_reports_coverage_and_strict_accuracy(tmp_path):
     data = tmp_path / "d.csv"
     pd.DataFrame({"text": ["great a", "great b", "awful c", "meh d"], "sentiment": [1, 1, -1, 0]}).to_csv(data, index=False)
-    replies = {"great": '{"label": 1}', "awful": '{"label": -1}'}
+    replies = {
+        "great": '{"label": 1, "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "joy"}',
+        "awful": '{"label": -1, "sarcastic": false, "sarcasm_confidence": 0.1, "emotion": "anger"}',
+    }
     complete = lambda p: next((v for k, v in replies.items() if k in p), "???")  # noqa: E731
     clf = llm_eval.CachedLLMClassifier(complete, "fake", tmp_path / "c.jsonl")
     r = llm_eval.evaluate_llm(data, tmp_path / "out", clf)

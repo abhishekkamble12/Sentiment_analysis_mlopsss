@@ -49,10 +49,11 @@ export function SentimentDonut({ data }: { data: Record<Sentiment, number> }) {
           </Pie>
           <Tooltip
             contentStyle={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 12, color: '#e2e8f0' }}
-            formatter={(value: number, _name: string, entry) => {
-              const pct = total ? ((value / total) * 100).toFixed(1) : '0'
+            formatter={(value, _name, entry) => {
+              const numeric = typeof value === 'number' ? value : Number(value ?? 0)
+              const pct = total ? ((numeric / total) * 100).toFixed(1) : '0'
               const label = SENTIMENT_META[(entry?.payload as DonutDatum)?.name]?.label ?? ''
-              return [`${value} (${pct}%)`, label]
+              return [`${numeric} (${pct}%)`, label]
             }}
           />
           <Legend
